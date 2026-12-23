@@ -1,7 +1,9 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Api.Security;
 using Application.Contracts.Services.Invoices;
+using Application.DTOs.Invoices.Invoice;
 
 namespace Api.Controllers
 {
@@ -11,9 +13,12 @@ namespace Api.Controllers
     {
         private readonly IInvoiceService _invoiceService;
 
-        public InvoiceController(IInvoiceService invoiceService)
+        private readonly ServiceAccess _serviceAccess;
+
+        public InvoiceController(IInvoiceService invoiceService, ServiceAccess serviceAccess)
         {
             _invoiceService = invoiceService;
+            _serviceAccess = serviceAccess;
         }
 
         [HttpGet]
@@ -31,11 +36,7 @@ namespace Api.Controllers
         [Authorize]
         public async Task<IActionResult> GetMine()
         {
-            var raw =
-                User.FindFirstValue("nameid") ??
-                User.FindFirstValue(ClaimTypes.NameIdentifier) ??
-                User.FindFirstValue("sub");
-            if (!int.TryParse(raw, out var userId) || userId <= 0)
+            if (CurrentUserId() is not int userId)
                 return Unauthorized(new { message = "Sesión inválida. Vuelve a iniciar sesión." });
 
             var invoices = await _invoiceService.GetMineAsync(userId);
@@ -61,14 +62,31 @@ namespace Api.Controllers
             return File(pdf.Value.Content, "application/pdf", pdf.Value.FileName);
         }
 
+        /// <summary>
+        /// Factura por número. El número es secuencial, así que no basta con conocerlo:
+        /// el personal ve cualquiera, cada cliente las suyas y el chatbot un resumen
+        /// sin datos personales.
+        /// </summary>
         [HttpGet("number/{invoiceNumber}")]
-        [AllowAnonymous]
+        [AllowAnonymous] // El chatbot no usa JWT: el acceso se decide dentro.
         public async Task<IActionResult> GetByInvoiceNumber(string invoiceNumber)
         {
-            var invoice = await _invoiceService.GetByInvoiceNumberAsync(invoiceNumber);
-            return invoice is null
-                ? NotFound(new { message = "No se encontró una factura con ese número." })
-                : Ok(invoice);
+            var isChatbot = _serviceAccess.IsChatbot(Request);
+            InvoiceDto? invoice;
+            if (isChatbot || User.IsStaff())
+                invoice = await _invoiceService.GetByInvoiceNumberAsync(invoiceNumber);
+            else if (CurrentUserId() is int userId)
+                invoice = (await _invoiceService.GetMineAsync(userId)).FirstOrDefault(i =>
+                    string.Equals(i.InvoiceNumber, invoiceNumber, StringComparison.OrdinalIgnoreCase));
+            else
+                return Unauthorized(new { message = "Inicia sesión para ver tus facturas." });
+
+            if (invoice is null)
+                return NotFound(new { message = "No se encontró una factura con ese número." });
+
+            return Ok(isChatbot
+                ? new InvoiceSummary(invoice.InvoiceNumber, invoice.IssueDate, invoice.Total, invoice.Items)
+                : invoice);
         }
 
         /// <summary>
@@ -85,5 +103,18 @@ namespace Api.Controllers
 
             return await GetByInvoiceNumber(invoiceNumber);
         }
+
+        private int? CurrentUserId()
+        {
+            var raw =
+                User.FindFirstValue("nameid") ??
+                User.FindFirstValue(ClaimTypes.NameIdentifier) ??
+                User.FindFirstValue("sub");
+            return int.TryParse(raw, out var userId) && userId > 0 ? userId : null;
+        }
     }
+
+    /// <summary>Lo que el chatbot puede contar de una compra: sin nombre, dirección, teléfono ni documento.</summary>
+    public sealed record InvoiceSummary(
+        string InvoiceNumber, DateTime IssueDate, decimal Total, IReadOnlyList<InvoiceItemDto> Items);
 }

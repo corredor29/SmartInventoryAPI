@@ -380,6 +380,7 @@ Config chatbot: `Chatbot:BaseUrl=http://localhost:8000`, `Chatbot:TimeoutSeconds
 | `Jwt:Audience` | Audiencia esperada del token | Opcional, default `SmartInventoryClient` |
 | `Jwt:ExpiryMinutes` | Minutos de validez del token, usada por `TokenService` al generar el JWT | Opcional, default `120` (parseada como texto en `TokenService.GenerateToken`) |
 | `Chatbot:BaseUrl` | URL base del servicio FastAPI del chatbot | Opcional, default `http://localhost:8000` |
+| `Chatbot:ServiceApiKey` | Clave que el chatbot envía en `X-Api-Key` (igual a su `DOTNET_SERVICE_API_KEY`) | Obligatoria para que el bot consulte facturas y avise a asesores |
 | `Chatbot:TimeoutSeconds` | Timeout de la llamada HTTP al chatbot | Opcional, default `60` |
 | `OpenAI:ApiKey` / `OPENAI_API_KEY` | API key para embeddings (búsqueda semántica pgvector) | Opcional — sin key, `GET /api/products/search` usa fallback por texto |
 | `OpenAI:EmbeddingModel` | Modelo de embeddings | Opcional, default `text-embedding-3-small` (vector 1536) |
@@ -436,7 +437,7 @@ SmartInventoryAPI/
 
 ## Notas conocidas
 
-- **`Api/appsettings.json` está versionado en git y contiene actualmente valores reales** de `ConnectionStrings:DefaultConnection` (contraseña incluida) y `Jwt:Secret`. El `.gitignore` sí excluye `appsettings.Development.json` y `appsettings.Local.json`, pero **no** excluye `appsettings.json`, que es justamente el archivo con los secretos reales. Se recomienda rotar esas credenciales, mover los valores sensibles a `dotnet user-secrets`, variables de entorno o un vault, y dejar solo placeholders en el `appsettings.json` versionado.
+- **Secretos fuera del repositorio**: `Jwt:Secret` y `Chatbot:ServiceApiKey` van vacíos en `appsettings.json`. En local usa `dotnet user-secrets set "Jwt:Secret" "<clave>" --project Api`; en producción, las variables `Jwt__Secret` y `Chatbot__ServiceApiKey`. Las versiones antiguas del historial contienen una clave que debe considerarse pública.
 - **`Frontend:Url` no está definida en ningún `appsettings*.json` del repositorio**, aunque `AddCorsPolicy` la lee (`configuration["Frontend:Url"]`). Hoy en día siempre cae al valor por defecto `http://localhost:5173` embebido en el código; si el frontend corre en otro puerto/host, hay que agregar esta clave explícitamente.
 - **El rol `Cliente`** se siembra en la base de datos pero ningún controller lo usa en `[Authorize(Roles = ...)]`. Los flujos pensados para clientes finales (búsqueda de productos, consulta de stock, chat, creación de ventas, consulta de facturas) están todos marcados `[AllowAnonymous]`, así que en la práctica el backend no distingue actualmente un "Cliente" autenticado de un visitante anónimo.
 - **`Jwt:ExpiryMinutes`** está presente en `appsettings.json`, pero `AddJwtAuthentication` en `ServiceCollectionExtensions.cs` no la lee (no se usa para configurar la expiración de los tokens en la validación); confirma en `TokenService` cómo se está usando (o no) ese valor si necesitas ajustar la duración real de los tokens.

@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.SignalR;
 using Api.Hubs;
+using Api.Security;
 
 namespace Api.Controllers
 {
@@ -13,16 +14,22 @@ namespace Api.Controllers
     {
         private readonly IHubContext<ChatHub> _hubContext;
 
-        public AdvisorNotificationController(IHubContext<ChatHub> hubContext)
+        private readonly ServiceAccess _serviceAccess;
+
+        public AdvisorNotificationController(IHubContext<ChatHub> hubContext, ServiceAccess serviceAccess)
         {
+            _serviceAccess = serviceAccess;
             _hubContext = hubContext;
         }
 
         [HttpPost("notify-advisor")]
-        [AllowAnonymous]
+        [AllowAnonymous] // Solo el chatbot, con su clave de servicio
         [EnableRateLimiting("chatbot")]
         public async Task<IActionResult> NotifyAdvisor([FromBody] JsonElement body)
         {
+            if (!_serviceAccess.IsChatbot(Request))
+                return Unauthorized(new { message = "Clave de servicio inválida." });
+
             static string? ReadString(JsonElement el, params string[] names)
             {
                 foreach (var name in names)
