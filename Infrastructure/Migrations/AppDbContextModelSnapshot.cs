@@ -439,8 +439,8 @@ namespace Infrastructure.Migrations
                         .HasColumnName("embedding");
 
                     b.Property<string>("ImageUrl")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
                         .HasColumnName("image_url");
 
                     b.Property<string>("Name")
@@ -506,12 +506,35 @@ namespace Infrastructure.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("ContactDocument")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("contact_document");
+
+                    b.Property<string>("ContactPhone")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("contact_phone");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("CustomerId")
                         .HasColumnType("integer")
                         .HasColumnName("customer_id");
+
+                    b.Property<string>("DeliveryAddress")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("delivery_address");
+
+                    b.Property<decimal?>("DeliveryLat")
+                        .HasColumnType("numeric(10,7)")
+                        .HasColumnName("delivery_lat");
+
+                    b.Property<decimal?>("DeliveryLng")
+                        .HasColumnType("numeric(10,7)")
+                        .HasColumnName("delivery_lng");
 
                     b.Property<string>("PaymentMethod")
                         .IsRequired()

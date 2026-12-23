@@ -65,7 +65,7 @@ namespace Api.Controllers
         /// Este endpoint:
         /// - Crea automáticamente una entidad Customer vinculada al usuario
         /// - Asigna el rol "Cliente" por defecto
-        - Hashea la contraseña con BCrypt antes de almacenarla
+        /// - Hashea la contraseña con BCrypt antes de almacenarla
         /// - Tiene rate limiting para prevenir abuso del registro
         /// </remarks>
         [HttpPost("register")]

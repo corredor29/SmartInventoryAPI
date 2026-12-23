@@ -15,6 +15,7 @@ using Domain.Entities.Customers;
 using Domain.Entities.Users;
 using Domain.ValueObject.Customers.Customer;
 using Api.Hubs;
+using Api.Security;
 
 namespace Api.Controllers
 {
@@ -34,6 +35,8 @@ namespace Api.Controllers
         private readonly IUnitOfWork _unitOfWork;
         private readonly IHubContext<ChatHub> _hubContext;
         private readonly ILogger<ChatController> _logger;
+        private readonly ChatSessionKeys _sessionKeys;
+        private readonly ServiceAccess _serviceAccess;
 
         /// <summary>
         /// Constructor que inyecta las dependencias necesarias mediante inyección de dependencias.
@@ -45,6 +48,8 @@ namespace Api.Controllers
         /// <param name="unitOfWork">Unit of Work para acceso a datos.</param>
         /// <param name="hubContext">Contexto de SignalR para enviar notificaciones en tiempo real.</param>
         /// <param name="logger">Logger para registro de eventos.</param>
+        /// <param name="sessionKeys">Llaves firmadas de las conversaciones.</param>
+        /// <param name="serviceAccess">Comprueba la clave del servicio del chatbot.</param>
         public ChatController(
             IChatSessionService chatSessionService,
             IChatMessageService chatMessageService,
@@ -52,7 +57,9 @@ namespace Api.Controllers
             IChatEscalationService chatEscalationService,
             IUnitOfWork unitOfWork,
             IHubContext<ChatHub> hubContext,
-            ILogger<ChatController> logger)
+            ILogger<ChatController> logger,
+            ChatSessionKeys sessionKeys,
+            ServiceAccess serviceAccess)
         {
             _chatSessionService = chatSessionService;
             _chatMessageService = chatMessageService;
@@ -61,25 +68,30 @@ namespace Api.Controllers
             _unitOfWork = unitOfWork;
             _hubContext = hubContext;
             _logger = logger;
+            _sessionKeys = sessionKeys;
+            _serviceAccess = serviceAccess;
         }
 
         /// <summary>
         /// Endpoint para obtener el historial de mensajes de una sesión de chat.
-        /// No requiere autenticación; el sessionId actúa como identificador de capacidad.
+        /// No requiere autenticación, pero sí la llave firmada que recibió quien inició el chat.
         /// </summary>
-        /// <param name="sessionId">ID de la sesión de chat.</param>
+        /// <param name="sessionId">Llave firmada de la sesión de chat.</param>
         /// <returns>HTTP 200 con la lista de mensajes de la sesión.</returns>
         /// <remarks>
         /// Este endpoint es usado por el frontend para cargar el historial de conversación
-        /// cuando un cliente se reconecta o refresca la página. El sessionId es conocido
-        /// solo por el cliente que inició la conversación, actuando como identificador de capacidad.
+        /// cuando un cliente se reconecta o refresca la página. Un número suelto no sirve:
+        /// son secuenciales y permitirían leer conversaciones ajenas.
         /// </remarks>
-        [HttpGet("session/{sessionId:int}/messages")]
-        [AllowAnonymous] // Permite acceso sin autenticación (sessionId actúa como capacidad)
-        public async Task<IActionResult> GetSessionMessages(int sessionId)
+        [HttpGet("session/{sessionId}/messages")]
+        [AllowAnonymous] // Permite acceso sin autenticación (la llave firmada da el permiso)
+        public async Task<IActionResult> GetSessionMessages(string sessionId)
         {
+            if (!_sessionKeys.TryRead(sessionId, out var chatSessionId))
+                return NotFound(new { message = "No se encontró la conversación." });
+
             // Obtiene todos los mensajes de la sesión especificada
-            var messages = await _chatMessageService.GetBySessionIdAsync(sessionId);
+            var messages = await _chatMessageService.GetBySessionIdAsync(chatSessionId);
             return Ok(messages);
         }
 
@@ -114,12 +126,11 @@ namespace Api.Controllers
             // ==============================================================================
             // RESOLUCIÓN DEL CUSTOMER
             // ==============================================================================
-            // Intenta resolver el Customer del usuario autenticado o del request
-            var customerId = await ResolveCustomerIdAsync(request.CustomerId);
+            // Solo cuenta el usuario autenticado: el request no puede decir quién es
+            var customerId = await ResolveCustomerIdAsync();
             _logger.LogInformation(
-                "Chat message auth: customerId={CustomerId}, sessionId={SessionId}, userAuthenticated={Auth}",
+                "Chat message auth: customerId={CustomerId}, userAuthenticated={Auth}",
                 customerId,
-                request.SessionId,
                 User?.Identity?.IsAuthenticated);
 
             // ==============================================================================
@@ -132,12 +143,12 @@ namespace Api.Controllers
                 // CLIENTE AUTENTICADO
                 // ========================================================================
                 // Si el cliente está autenticado, nunca reutiliza una sesión anónima sin vincular
-                if (int.TryParse(request.SessionId, out var sessionId))
+                if (_sessionKeys.TryRead(request.SessionId, out var sessionId))
                 {
                     var existing = await _chatSessionService.GetByIdAsync(sessionId);
-                    if (existing is null)
+                    if (existing is null || (existing.CustomerId.HasValue && existing.CustomerId != customerId))
                     {
-                        // La sesión no existe, crea una nueva vinculada al cliente
+                        // La sesión no existe o es de otro cliente, crea una nueva vinculada al cliente
                         session = await _chatSessionService.CreateAsync(new CreateChatSessionRequest
                         {
                             CustomerId = customerId,
@@ -172,7 +183,7 @@ namespace Api.Controllers
                     });
                 }
             }
-            else if (int.TryParse(request.SessionId, out var anonSessionId))
+            else if (_sessionKeys.TryRead(request.SessionId, out var anonSessionId))
             {
                 // ========================================================================
                 // CLIENTE ANÓNIMO CON SESIÓN EXISTENTE
@@ -216,7 +227,7 @@ namespace Api.Controllers
             if (string.Equals(botResponse.State, "WAITING_HUMAN_AGENT", StringComparison.OrdinalIgnoreCase))
             {
                 // Re-resolver el Customer por si el cliente se autenticó a mitad de conversación
-                customerId ??= await ResolveCustomerIdAsync(request.CustomerId);
+                customerId ??= await ResolveCustomerIdAsync();
                 if (!session.CustomerId.HasValue && customerId.HasValue)
                 {
                     // Vincula la sesión al cliente autenticado
@@ -316,7 +327,7 @@ namespace Api.Controllers
             // ==============================================================================
             return Ok(new
             {
-                sessionId = session.ChatSessionId.ToString(),
+                sessionId = _sessionKeys.Issue(session.ChatSessionId),
                 response = responseText,
                 state,
                 invoiceNumber = botResponse.InvoiceNumber,
@@ -336,7 +347,7 @@ namespace Api.Controllers
         /// </returns>
         /// <remarks>
         /// Este endpoint:
-        /// - No requiere autenticación
+        /// - No requiere autenticación, pero sí la llave de la sesión (o la clave del chatbot)
         /// - Tiene rate limiting
         /// - Intenta vincular la sesión al Customer si hay usuario autenticado
         /// - Notifica a asesores vía SignalR cuando se crea el escalamiento
@@ -357,20 +368,23 @@ namespace Api.Controllers
             if (string.IsNullOrWhiteSpace(sessionId))
                 return BadRequest(new { message = "sessionId es requerido." });
 
+            // El navegador presenta la llave firmada; el bot conoce el número y presenta su clave
+            if (_sessionKeys.TryRead(sessionId, out var chatSessionId))
+                sessionId = chatSessionId.ToString();
+            else if (!_serviceAccess.IsChatbot(Request) || !int.TryParse(sessionId, out chatSessionId))
+                return NotFound(new { success = false, message = "No se encontró la conversación." });
+
             // ==============================================================================
             // VINCULACIÓN DE CUSTOMER (SI HAY USUARIO AUTENTICADO)
             // ==============================================================================
             // Si la sesión aún no tiene Customer vinculado, intenta vincularlo desde el JWT
             // (el bot Python llama sin token; el cliente ya debió vincularse en /message)
-            if (int.TryParse(sessionId, out var chatSessionId))
+            var customerId = await ResolveCustomerIdAsync();
+            if (customerId.HasValue)
             {
-                var customerId = await ResolveCustomerIdAsync(null);
-                if (customerId.HasValue)
-                {
-                    var existing = await _chatSessionService.GetByIdAsync(chatSessionId);
-                    if (existing is not null && !existing.CustomerId.HasValue)
-                        await _chatSessionService.LinkCustomerAsync(chatSessionId, customerId.Value);
-                }
+                var existing = await _chatSessionService.GetByIdAsync(chatSessionId);
+                if (existing is not null && !existing.CustomerId.HasValue)
+                    await _chatSessionService.LinkCustomerAsync(chatSessionId, customerId.Value);
             }
 
             try
@@ -409,30 +423,18 @@ namespace Api.Controllers
         /// Método privado que resuelve el CustomerId del usuario autenticado.
         /// Usa múltiples estrategias para encontrar el Customer vinculado al usuario.
         /// </summary>
-        /// <param name="customerIdFromClient">CustomerId enviado por el frontend como respaldo.</param>
         /// <returns>ID del Customer si se encuentra, null si no se encuentra.</returns>
         /// <remarks>
         /// Estrategias de resolución en orden de prioridad:
-        /// 1. CustomerId enviado por el frontend (respaldo inmediato)
-        /// 2. Claim "customerId" o "customer_id" del JWT (tokens nuevos)
-        /// 3. Claim "nameid"/"sub" del JWT para buscar el User y luego su Customer vinculado
-        /// 4. Claim "email" del JWT para buscar Customer por email
+        /// 1. Claim "customerId" o "customer_id" del JWT (tokens nuevos)
+        /// 2. Claim "nameid"/"sub" del JWT para buscar el User y luego su Customer vinculado
+        /// 3. Claim "email" del JWT para buscar Customer por email
         /// Si el User no tiene Customer vinculado, lo crea/enlaza por email (igual que el login).
         /// </remarks>
-        private async Task<int?> ResolveCustomerIdAsync(int? customerIdFromClient)
+        private async Task<int?> ResolveCustomerIdAsync()
         {
             // ==============================================================================
-            // ESTRATEGIA 1: RESPALDO INMEDIATO DEL FRONTEND
-            // ==============================================================================
-            if (customerIdFromClient is int cid && cid > 0)
-            {
-                var customer = await _unitOfWork.Customers.GetByIdAsync(cid);
-                if (customer is not null)
-                    return cid;
-            }
-
-            // ==============================================================================
-            // ESTRATEGIA 2: CLAIM CUSTOMERID DEL JWT (TOKENS NUEVOS)
+            // ESTRATEGIA 1: CLAIM CUSTOMERID DEL JWT (TOKENS NUEVOS)
             // ==============================================================================
             var customerClaim =
                 User.FindFirstValue("customerId") ??
@@ -441,7 +443,7 @@ namespace Api.Controllers
                 return fromClaim;
 
             // ==============================================================================
-            // ESTRATEGIA 3: CLAIM USERID DEL JWT PARA BUSCAR USER Y LUEGO CUSTOMER
+            // ESTRATEGIA 2: CLAIM USERID DEL JWT PARA BUSCAR USER Y LUEGO CUSTOMER
             // ==============================================================================
             var raw =
                 User.FindFirstValue("nameid") ??
@@ -466,7 +468,7 @@ namespace Api.Controllers
             }
 
             // ==============================================================================
-            // ESTRATEGIA 4: FALLBACK POR EMAIL DEL JWT
+            // ESTRATEGIA 3: FALLBACK POR EMAIL DEL JWT
             // ==============================================================================
             var email =
                 User.FindFirstValue("email") ??
@@ -518,15 +520,14 @@ namespace Api.Controllers
     /// </summary>
     public class ChatMessageRequest
     {
-        /// <summary>ID de la sesión de chat (puede ser string para sesiones nuevas).</summary>
+        /// <summary>Llave firmada de la sesión de chat (vacía para sesiones nuevas).</summary>
         public string SessionId { get; set; } = string.Empty;
 
         /// <summary>Contenido del mensaje del cliente.</summary>
         public string Message { get; set; } = string.Empty;
 
         /// <summary>
-        /// Opcional: customerId del cliente logueado (respaldo del frontend).
-        /// Se usa como fallback si no se puede resolver el Customer desde el JWT.
+        /// Se acepta por compatibilidad y se ignora: el cliente sale siempre del JWT.
         /// </summary>
         public int? CustomerId { get; set; }
     }

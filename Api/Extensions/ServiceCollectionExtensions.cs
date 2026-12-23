@@ -88,6 +88,9 @@ namespace Api.Extensions
             services.AddScoped<ITokenService, TokenService>();
             // AuthService: Maneja login, registro y vinculación de usuarios con clientes
             services.AddScoped<IAuthService, AuthService>();
+            // Llaves firmadas de los chats y clave de servicio del chatbot
+            services.AddSingleton<Api.Security.ChatSessionKeys>();
+            services.AddSingleton<Api.Security.ServiceAccess>();
 
             services.AddHttpClient<IChatbotClient, ChatbotHttpClient>(client =>
             {
@@ -174,8 +177,10 @@ namespace Api.Extensions
         {
             // Lee la configuración JWT desde appsettings.json
             // Jwt:Secret es obligatorio y debe tener al menos 32 caracteres para seguridad
-            var jwtSecret = configuration["Jwt:Secret"]
-                ?? throw new InvalidOperationException("Falta configurar Jwt:Secret en appsettings.");
+            var jwtSecret = configuration["Jwt:Secret"];
+            if (string.IsNullOrWhiteSpace(jwtSecret) || jwtSecret.Length < 32)
+                throw new InvalidOperationException(
+                    "Falta configurar Jwt:Secret (mínimo 32 caracteres) con user-secrets o la variable Jwt__Secret.");
             // Jwt:Issuer y Audience tienen valores por defecto si no están configurados
             var jwtIssuer = configuration["Jwt:Issuer"] ?? "SmartInventoryAPI";
             var jwtAudience = configuration["Jwt:Audience"] ?? "SmartInventoryClient";

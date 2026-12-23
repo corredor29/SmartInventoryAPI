@@ -40,7 +40,7 @@ namespace Api.Controllers
         }
 
         [HttpPost]
-        [AllowAnonymous]
+        [Authorize(Roles = "Administrador,Asesor")] // El cliente y el bot usan /api/chat/escalate
         [EnableRateLimiting("chatbot")]
         public async Task<IActionResult> Create([FromBody] CreateChatEscalationRequest request)
         {

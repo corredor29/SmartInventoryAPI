@@ -19,7 +19,7 @@ namespace Domain.Entities.Sales
     /// - Tiene una relación muchos-a-uno con Customer
     /// - Tiene una relación uno-a-uno con Invoice (factura)
     /// - Tiene una relación uno-a-muchos con SaleDetail (líneas de pedido)
-    - Es sealed para prevenir herencia y mantener la integridad del dominio
+    /// - Es sealed para prevenir herencia y mantener la integridad del dominio
     /// - Calcula el total dinámicamente sumando los subtotales de los detalles
     /// </remarks>
     public sealed class Sale : BaseEntity

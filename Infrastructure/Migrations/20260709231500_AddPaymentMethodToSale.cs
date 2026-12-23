@@ -1,4 +1,4 @@
-using System;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -6,18 +6,18 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Infrastructure.Migrations
 {
     /// <inheritdoc />
+    [DbContext(typeof(AppDbContext))]
+    [Migration("20260709231500_AddPaymentMethodToSale")]
     public partial class AddPaymentMethodToSale : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AddColumn<string>(
-                name: "payment_method",
-                table: "sale",
-                type: "character varying(50)",
-                maxLength: 50,
-                nullable: false,
-                defaultValue: "Efectivo");
+            // IF NOT EXISTS: hay bases creadas a mano que ya tienen estas columnas.
+            migrationBuilder.Sql("""
+                ALTER TABLE sale
+                    ADD COLUMN IF NOT EXISTS payment_method character varying(50) NOT NULL DEFAULT 'Efectivo';
+                """);
         }
 
         /// <inheritdoc />
